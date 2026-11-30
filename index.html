@@ -8,23 +8,92 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Hypna">
-  <title>Hypna – Audiotagebuch</title>
+  <title>Hypna – Einschlaf-Tagebuch</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Willkommen: wird beim ersten Öffnen gezeigt -->
+  <div id="welcome" class="welcome" hidden>
+    <div class="welcome-inner">
+      <h1>Willkommen bei Hypna</h1>
+      <p class="lead">Hypna begleitet dich beim Einschlafen. Kurz bevor du wegdämmerst, ist der Kopf oft voller Bilder und seltsamer Gedanken, die morgens vergessen sind. Hypna merkt, wenn du eindöst, fragt dich leise, was gerade da ist, und nimmt deine Antwort auf.</p>
+
+      <div class="step install" id="stepInstall">
+        <h2><span class="num">1</span> Als App installieren</h2>
+        <div data-platform="ios">
+          <p>Du bist gerade in Safari. Tippe unten auf <b>Teilen</b> <span class="icon-share" aria-hidden="true"></span>, scroll nach unten und wähle <b>„Zum Home-Bildschirm“</b> › <b>Hinzufügen</b>.</p>
+          <p>Öffne Hypna danach immer über das neue Symbol auf dem Home-Bildschirm, nicht über Safari. Beide haben getrennten Speicher.</p>
+        </div>
+        <div data-platform="android">
+          <p>Tippe oben rechts auf <b>⋮</b> und wähle <b>„App installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b>. Öffne Hypna danach über das neue Symbol.</p>
+        </div>
+        <div data-platform="installed">
+          <p class="ok">✓ Hypna ist installiert. Gut so!</p>
+        </div>
+        <div data-platform="desktop">
+          <p>Hypna ist fürs Handy gemacht. Öffne diese Seite am besten auf deinem iPhone oder Android-Handy.</p>
+        </div>
+      </div>
+
+      <div class="step">
+        <h2><span class="num">2</span> Vorbereiten</h2>
+        <ul>
+          <li><b>Kopfhörer rein</b>, zum Beispiel AirPods. Ohne Kopfhörer spielt das iPhone die Fragen oft sehr leise über die Hörmuschel ab.</li>
+          <li><b>Handy ans Ladekabel.</b> Der Bildschirm bleibt die ganze Zeit an, aber schwarz.</li>
+          <li data-platform="ios">Zur Sicherheit unter <i>Einstellungen › Anzeige &amp; Helligkeit › Automatische Sperre</i> „Nie“ wählen. Sperrt sich das iPhone, hört Hypna nichts mehr. Danach kannst du es wieder zurückstellen.</li>
+          <li>Lautstärke angenehm leise einstellen.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <h2><span class="num">3</span> Start</h2>
+        <p>Leg dich hin und tippe auf <b>Start</b>. Erlaube <b>Bewegung &amp; Ausrichtung</b> und das <b>Mikrofon</b>.</p>
+      </div>
+
+      <div class="step">
+        <h2><span class="num">4</span> Handy halten</h2>
+        <p>Klemm das Handy <b>locker zwischen Zeige- und Mittelfinger</b>, hochkant, und leg die Hand neben dir auf die Matratze. Halte es ein paar Sekunden ruhig, bis „Wache“ erscheint.</p>
+        <p class="muted">Der Bildschirm wird schwarz und reagiert nicht auf Berührungen. Deine Finger dürfen also darauf liegen.</p>
+      </div>
+
+      <div class="step">
+        <h2><span class="num">5</span> Einschlafen</h2>
+        <p>Lass dich einfach treiben. Wenn du eindöst, werden die Finger schlaff und das Handy kippt auf die Matratze. Nach etwa einer Dreiviertelminute hörst du einen leisen Ton und eine geflüsterte Frage, zum Beispiel <i>„Was ist gerade da?“</i></p>
+        <p><b>Antworte einfach laut</b>, egal wie wirr es ist: Bilder, Gedanken, Gefühle. Dann nimm das Handy wieder zwischen die Finger. Nach vier Fragen ist Schluss, und du darfst einfach weiterschlafen.</p>
+      </div>
+
+      <div class="step">
+        <h2><span class="num">6</span> Am Morgen</h2>
+        <p>Zieh den <b>Punkt unten links in den Kreis oben rechts</b>, um zu entsperren, und tippe auf <b>Stopp &amp; speichern</b>. Unter <b>Aufnahmen</b> kannst du anhören, was du gesagt hast. Die Stille ist herausgeschnitten.</p>
+      </div>
+
+      <p class="muted privacy">🔒 Alles bleibt auf deinem Handy. Nichts wird hochgeladen.</p>
+      <button id="btnWelcomeDone" class="primary wide">Verstanden – los geht's</button>
+    </div>
+  </div>
+
   <header>
-    <h1>Hypna</h1>
-    <p class="sub">Audiotagebuch für den Halbschlaf. Nimmt auf, wenn du sprichst, und fragt nach, wenn es lange still ist.</p>
+    <div class="header-row">
+      <h1>Hypna</h1>
+      <button id="btnHelp" class="small">Anleitung</button>
+    </div>
+    <p class="sub">Merkt, wenn du einschläfst, fragt leise nach und nimmt deine Antworten auf.</p>
   </header>
 
   <main>
     <section class="card status">
       <div class="phase" id="phase">Bereit</div>
-      <div class="phase-detail" id="phaseDetail">Tippe auf Start, leg dich hin und sprich, wann immer etwas auftaucht.</div>
+      <div class="phase-detail" id="phaseDetail">Leg dich hin, tippe auf Start und halte das Handy locker zwischen zwei Fingern.</div>
 
+      <div class="meter-label">Neigung</div>
+      <div class="meter" aria-hidden="true">
+        <div class="meter-fill" id="tiltFill"></div>
+        <div class="meter-mark" id="tiltMark"></div>
+      </div>
+      <div class="meter-label">Mikrofon</div>
       <div class="meter" aria-hidden="true">
         <div class="meter-fill" id="meterFill"></div>
         <div class="meter-mark floor" id="meterFloor"></div>
@@ -34,87 +103,97 @@
       <dl class="stats">
         <div><dt>Läuft</dt><dd id="statElapsed">–</dd></div>
         <div><dt>Gesprochen</dt><dd id="statSpoken">–</dd></div>
-        <div><dt>Nachfragen</dt><dd id="statPrompts">–</dd></div>
-        <div><dt>Nächste in</dt><dd id="statNext">–</dd></div>
+        <div><dt>Fragen</dt><dd id="statPrompts">–</dd></div>
+        <div><dt>Neigung</dt><dd id="statAngle">–</dd></div>
       </dl>
 
       <div class="buttons">
         <button id="btnStart" class="primary">Start</button>
         <button id="btnStop" class="danger" hidden>Stopp &amp; speichern</button>
         <button id="btnLock" hidden>Sperren</button>
-        <button id="btnAsk" hidden>Jetzt nachfragen</button>
+        <button id="btnAsk" hidden>Test-Frage</button>
       </div>
       <p class="warn" id="warn" hidden></p>
     </section>
 
     <section class="card">
-      <h2>Nachfragen</h2>
-      <p class="muted">Eine Frage pro Zeile. Sie werden einmal mit Kyutai Pocket TTS auf deinem Handy vertont und dann gespeichert.</p>
-      <label class="field">
-        <textarea id="promptTexts" rows="7" spellcheck="false"></textarea>
-      </label>
-      <div class="row">
-        <label class="field grow"><span>Stimme</span>
-          <select id="voiceSelect"><option value="">Standard (juergen)</option></select>
+      <h2>Aufnahmen</h2>
+      <div id="recordings"><p class="muted">Noch keine Aufnahmen.</p></div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary><h2>Fragen</h2></summary>
+        <p class="muted">Eine Frage pro Zeile. Die Standardfragen sind schon vertont (Flüsterstimme). Eigene Fragen kannst du unten mit Kyutai Pocket TTS vertonen, sonst liest sie die Sprachausgabe des Handys vor.</p>
+        <label class="field">
+          <textarea id="promptTexts" rows="7" spellcheck="false"></textarea>
         </label>
-        <label class="field grow"><span>Lebendigkeit <output id="tempOut"></output></span>
-          <input type="range" id="tempRange" min="0.1" max="1" step="0.05">
-        </label>
-      </div>
-      <details class="clone" id="cloneBox">
-        <summary><strong>Eigene Stimme</strong> <span class="muted" id="cloneSummary"></span></summary>
-        <p class="muted">Lies diesen Text ruhig und eher leise vor, so wie die Nachfragen später klingen sollen. 10–20 Sekunden reichen. Am besten in einem stillen Raum, Handy etwa 20 cm vor dem Mund.</p>
-        <blockquote class="read-text" id="cloneText">Ich liege ruhig da und lasse los. Mein Atem kommt und geht, ganz von selbst. Gedanken tauchen auf, ziehen vorbei, und ich schaue einfach zu. Was ist gerade da? Ein Bild, ein Gefühl, eine leise Stimme. Ich muss nichts festhalten. Alles darf sein, so wie es ist.</blockquote>
-        <div class="buttons">
-          <button id="btnCloneRec" class="primary">● Aufnehmen</button>
-          <button id="btnClonePlay" disabled>▶︎ Anhören</button>
-          <button id="btnCloneDl" disabled>⬇︎ Speichern</button>
-          <label class="btn">Datei<input type="file" id="cloneFile" accept="audio/*,.opus,.ogg,.m4a,.mp3,.wav" hidden></label>
-          <button id="btnCloneDel" disabled>✕</button>
-        </div>
-        <p class="muted" id="cloneStatus"></p>
-        <p class="muted small-print">Klone nur deine eigene Stimme oder eine, für die du die Erlaubnis hast. Die Aufnahme bleibt auf deinem Handy.</p>
+        <button id="btnPromptsReset" class="small">Standardfragen</button>
+        <ol class="prompt-list" id="promptList"></ol>
+        <p class="muted" id="ttsStatus"></p>
+
+        <details class="sub-details">
+          <summary><strong>Eigene Fragen vertonen</strong></summary>
+          <p class="muted">Lädt beim ersten Mal ein Sprachmodell (ca. 180 MB, am besten im WLAN). Danach bleibt es auf dem Handy.</p>
+          <div class="row">
+            <label class="field grow"><span>Stimme</span>
+              <select id="voiceSelect"></select>
+            </label>
+            <label class="field grow"><span>Lebendigkeit <output id="tempOut"></output></span>
+              <input type="range" id="tempRange" min="0.1" max="1" step="0.05">
+            </label>
+          </div>
+          <div class="buttons">
+            <button id="btnGenerate" class="primary">Fragen vertonen</button>
+            <button id="btnTry">Probe hören</button>
+          </div>
+          <div class="progress" id="ttsProgress" hidden><div class="progress-fill" id="ttsProgressFill"></div></div>
+          <p class="muted model-info"><span id="modelInfo"></span> <button id="btnModelDel" class="small" hidden>Modell löschen</button></p>
+        </details>
       </details>
-      <div class="buttons">
-        <button id="btnGenerate" class="primary">Nachfragen vertonen</button>
-        <button id="btnTry">Probe hören</button>
-      </div>
-      <p class="muted model-info"><span id="modelInfo"></span> <button id="btnModelDel" class="small" hidden>Modell löschen</button></p>
-      <div class="progress" id="ttsProgress" hidden><div class="progress-fill" id="ttsProgressFill"></div></div>
-      <p class="muted" id="ttsStatus"></p>
-      <ol class="prompt-list" id="promptList"></ol>
     </section>
 
     <section class="card">
       <details>
         <summary><h2>Einstellungen</h2></summary>
-        <label class="field"><span>Stille entfernen, wenn länger als (s)</span>
-          <input type="number" min="1" max="60" step="1" data-setting="maxSilenceSec"></label>
-        <label class="field"><span>Nachfragen nach so viel Stille (min, 0 = nie)</span>
+
+        <h3>Einschlaf-Erkennung</h3>
+        <label class="check"><input type="checkbox" data-setting="tiltEnabled"> Handy in der Hand: fragen, wenn es kippt</label>
+        <label class="field"><span>Kippwinkel <output data-out="tiltDeg"></output>°</span>
+          <input type="range" min="20" max="85" step="5" data-setting="tiltDeg"></label>
+        <label class="field"><span>Wartezeit nach dem Kippen, bis die Frage kommt (s)</span>
+          <input type="number" min="0" max="600" step="5" data-setting="delaySec"></label>
+        <label class="field"><span>Nach dem Start so lange nicht auslösen (s)</span>
+          <input type="number" min="0" max="600" step="5" data-setting="minArmedSec"></label>
+        <label class="check"><input type="checkbox" data-setting="cancelOnRegrip"> Nicht fragen, wenn ich das Handy in der Wartezeit wieder richtig halte</label>
+
+        <h3>Fragen</h3>
+        <label class="field"><span>Höchstens so viele Fragen pro Nacht (0 = unbegrenzt)</span>
+          <input type="number" min="0" max="50" step="1" data-setting="maxPrompts"></label>
+        <label class="field"><span>Zusätzlich fragen nach so viel Stille (min, 0 = nie)</span>
           <input type="number" min="0" max="120" step="0.5" data-setting="promptAfterMin"></label>
-        <label class="field"><span>Höchstens so viele Nachfragen pro Session (0 = unbegrenzt)</span>
-          <input type="number" min="0" max="100" step="1" data-setting="maxPrompts"></label>
         <label class="field"><span>Reihenfolge</span>
           <select data-setting="promptOrder">
             <option value="sequence">der Reihe nach</option>
             <option value="random">zufällig</option>
           </select></label>
-        <label class="field"><span>Empfindlichkeit: Sprache ab <output data-out="sensitivityDb"></output> dB über dem Grundrauschen</span>
-          <input type="range" min="4" max="30" step="1" data-setting="sensitivityDb"></label>
-        <label class="check"><input type="checkbox" data-setting="chime"> Sanfter Glockenton vor der Nachfrage</label>
+        <label class="check"><input type="checkbox" data-setting="chime"> Leiser Glockenton vor der Frage</label>
         <label class="field"><span>Pause zwischen Ton und Frage (s)</span>
           <input type="number" min="0" max="30" step="1" data-setting="chimeGapSec"></label>
-        <label class="check"><input type="checkbox" data-setting="insertPrompts"> Nachfragen in die Aufnahme einfügen (beim Anhören hörst du, worauf du antwortest)</label>
+        <label class="check"><input type="checkbox" data-setting="insertPrompts"> Fragen in die Aufnahme einfügen</label>
+
+        <h3>Aufnahme</h3>
+        <label class="field"><span>Stille entfernen, wenn länger als (s)</span>
+          <input type="number" min="1" max="60" step="1" data-setting="maxSilenceSec"></label>
+        <label class="field"><span>Empfindlichkeit: Sprache ab <output data-out="sensitivityDb"></output> dB über dem Grundrauschen</span>
+          <input type="range" min="4" max="30" step="1" data-setting="sensitivityDb"></label>
+
+        <h3>Allgemein</h3>
         <label class="check"><input type="checkbox" data-setting="autoLock"> Beim Start sperren (schwarzer Bildschirm, Touch aus)</label>
         <label class="field"><span>Lautstärke <output data-out="volume"></output></span>
           <input type="range" min="0" max="1" step="0.05" data-setting="volume"></label>
         <button id="btnReset" class="small">Standardwerte</button>
       </details>
-    </section>
-
-    <section class="card">
-      <h2>Aufnahmen</h2>
-      <div id="recordings"><p class="muted">Noch keine Aufnahmen.</p></div>
     </section>
 
     <section class="card">
@@ -125,20 +204,6 @@
           <button id="btnExportLog" class="small">Log exportieren</button>
           <button id="btnClearLog" class="small">Log löschen</button>
         </div>
-      </details>
-    </section>
-
-    <section class="card">
-      <details>
-        <summary><h2>So benutzt du es</h2></summary>
-        <ol class="howto">
-          <li>Einmalig: Nachfragen eintragen und auf <b>Nachfragen vertonen</b> tippen. Beim ersten Mal lädt das Handy das Sprachmodell (rund 180 MB, am besten im WLAN).</li>
-          <li>Kopfhörer rein, Handy ans Ladekabel, hinlegen, <b>Start</b>.</li>
-          <li>Sprich einfach, wann immer etwas auftaucht. Lange Stille wird herausgeschnitten.</li>
-          <li>Sagst du lange nichts, kommt leise eine Nachfrage.</li>
-          <li>Zum Beenden entsperren (Punkt unten links in den Kreis oben rechts ziehen) und <b>Stopp &amp; speichern</b>.</li>
-        </ol>
-        <p class="muted">Die App muss im Vordergrund bleiben, der Bildschirm bleibt an (schwarz). Alles bleibt lokal auf deinem Handy. Bricht eine Session ab, wird sie beim nächsten Öffnen wiederhergestellt.</p>
       </details>
     </section>
   </main>

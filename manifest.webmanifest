@@ -1,7 +1,7 @@
 {
-  "name": "Hypna – Audiotagebuch",
+  "name": "Hypna – Einschlaf-Tagebuch",
   "short_name": "Hypna",
-  "description": "Audiotagebuch für den Halbschlaf: nimmt auf, wenn du sprichst, entfernt Stille und fragt nach, wenn es lange still ist.",
+  "description": "Merkt, wenn du einschläfst, fragt leise nach und nimmt deine Antworten auf.",
   "lang": "de",
   "start_url": "./",
   "scope": "./",

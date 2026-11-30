@@ -1,6 +1,6 @@
 // Service Worker: macht die App offline-fähig und installierbar.
 // Bei Änderungen an der App die Versionsnummer erhöhen.
-const CACHE = 'hypna-app-v7';
+const CACHE = 'hypna-app-v8';
 // Eigene Caches, die Updates überleben (nur bei Änderungen an vendor/ erhöhen)
 const VENDOR_CACHE = 'hypna-vendor-v1';
 const HF_JSON_CACHE = 'hypna-hf-json';
@@ -11,9 +11,17 @@ const ASSETS = [
   './app.js',
   './audio-core.js',
   './capture-worklet.js',
+  './detector.js',
   './db.js',
   './tts.js',
   './manifest.webmanifest',
+  './audio/prompts.json',
+  './audio/prompts/01.mp3',
+  './audio/prompts/02.mp3',
+  './audio/prompts/03.mp3',
+  './audio/prompts/04.mp3',
+  './audio/prompts/05.mp3',
+  './audio/prompts/06.mp3',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

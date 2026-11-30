@@ -78,16 +78,8 @@ export async function resampleTo(pcm, fromRate, toRate) {
   return out.getChannelData(0).slice();
 }
 
-// Klont eine Stimme aus einer Aufnahme. Der Worker behält die Stimme, bis er beendet wird.
-// Rückgabe: ein Float32Array, das als `voice` an synthesize übergeben wird.
-export async function cloneVoice(engine, pcm, rate, onProgress) {
-  const samples = await resampleTo(pcm, rate, engine.sampleRate);
-  await engine.clone(samples.subarray(0, engine.sampleRate * 20), onProgress);
-  return samples; // Platzhalter: der Worker setzt dafür die geklonte Stimme ein
-}
-
 // Erzeugt einen Satz als WAV-Blob (mit kurzer Stille vorn und hinten).
-// voice: Name einer eingebauten Stimme oder das Ergebnis von cloneVoice.
+// voice: Name einer eingebauten Stimme.
 export async function synthesize(engine, text, voice, { temperature } = {}) {
   const frames = [];
   const opts = {};

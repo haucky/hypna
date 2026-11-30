@@ -1,36 +1,48 @@
-import { RATE, FRAME, Resampler, Framer, Vad, Segmenter, floatToInt16, wavHeader, assembleWavParts } from './audio-core.js';
+import { RATE, FRAME, Resampler, Framer, Vad, Segmenter, floatToInt16, assembleWavParts } from './audio-core.js';
+import { Detector } from './detector.js';
 import * as db from './db.js';
-import { loadEngine, disposeEngine, synthesize, cloneVoice, modelCacheInfo, clearModelCache } from './tts.js';
+import { loadEngine, disposeEngine, synthesize, modelCacheInfo, clearModelCache } from './tts.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
 // ---------------------------------------------------------------------------
-// Einstellungen
+// Einstellungen (Standardwerte fürs Einschlafen)
 // ---------------------------------------------------------------------------
-const SETTINGS_KEY = 'hypna.diary.v1';
+const SETTINGS_KEY = 'hypna.v3';
 const DEFAULT_PROMPTS = [
   'Was ist gerade da?',
+  'Was siehst du gerade?',
   'Was geht dir gerade durch den Kopf?',
-  'Wie fühlt es sich gerade an, zu sein?',
   'Wo bist du gerade?',
+  'Wie fühlt es sich gerade an?',
   'Was war das Letzte, bevor ich gefragt habe?',
-  'Gibt es gerade ein Ich? Wie ist es?',
 ].join('\n');
 
 const DEFAULT_SETTINGS = {
-  maxSilenceSec: 5,
-  promptAfterMin: 5,
-  maxPrompts: 6,
+  // Einschlaf-Erkennung
+  tiltEnabled: true,
+  tiltDeg: 50,          // deutliches Kippen, normales Zurechtrücken löst nicht aus
+  tiltHoldSec: 1.5,
+  calibrationSec: 5,
+  minArmedSec: 30,      // nach dem Hinlegen erst mal Ruhe
+  delaySec: 45,         // etwas tiefer wegdriften lassen, bevor gefragt wird
+  cancelOnRegrip: true,
+  // Fragen
+  maxPrompts: 4,
+  promptAfterMin: 0,    // Stille-Nachfrage aus: beim Einschlafen stört sie eher
   promptOrder: 'sequence',
-  sensitivityDb: 12,
   chime: true,
   chimeGapSec: 2,
   insertPrompts: true,
+  // Aufnahme
+  maxSilenceSec: 5,
+  sensitivityDb: 12,
+  // Allgemein
   autoLock: true,
   volume: 0.8,
   promptTexts: DEFAULT_PROMPTS,
   voice: '',
-  temperature: null, // null = Standard des Modells
+  temperature: null,    // null = Standard des Modells
 };
 
 function loadSettings() {
@@ -87,13 +99,22 @@ function applyLiveSettings() {
   if (S.vad) S.vad.sensitivityDb = settings.sensitivityDb;
   if (S.segmenter) S.segmenter.setMaxSilence(settings.maxSilenceSec);
   if (S.gain) S.gain.gain.value = settings.volume;
+  detector.setOptions({
+    calibrationSec: settings.calibrationSec,
+    minArmedSec: settings.minArmedSec,
+    tiltDeg: settings.tiltDeg,
+    tiltHoldSec: settings.tiltHoldSec,
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Zustand
 // ---------------------------------------------------------------------------
+const detector = new Detector();
 const S = {
   phase: 'idle',           // idle | starting | listening | prompting | saving
+  sensor: 'off',           // off | none | calibrating | armed | waiting | waitHand | done
+  sensorEndsAt: null,
   session: null,
   startedAt: 0,
   ctx: null,
@@ -112,14 +133,20 @@ const S = {
   lastActivity: 0,
   promptsAsked: 0,
   promptIndex: 0,
-  promptBuffers: [],       // [{ text, buffer }]
+  promptBuffers: [],       // [{ text, buffer, source }]
   suppressUntil: 0,
   lastDb: -100,
-  uiTimer: null,
+  motionSamples: 0,
+  lastMotionAt: 0,
+  waitToken: 0,
+  regripSince: null,
+  sawMotion: false,
+  stillSince: null,
   pending: Promise.resolve(),
 };
 const now = () => performance.now() / 1000;
 const running = () => ['listening', 'prompting'].includes(S.phase);
+const later = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------------------
 // Log
@@ -144,14 +171,56 @@ function log(msg) {
 async function loadLog() {
   try { (await db.listEvents()).slice(-200).forEach(appendLogLine); } catch { /* ignore */ }
 }
-
 function showWarn(msg) { const el = $('#warn'); el.textContent = msg; el.hidden = false; }
 function hideWarn() { $('#warn').hidden = true; }
 
 // ---------------------------------------------------------------------------
-// Nachfragen: Texte, Vertonung mit Pocket TTS, Speicher
+// Plattform & Willkommen
+// ---------------------------------------------------------------------------
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(navigator.userAgent);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const WELCOME_KEY = 'hypna.welcome.v1';
+
+function showWelcome(on) {
+  const el = $('#welcome');
+  el.hidden = !on;
+  if (!on) return;
+  const platform = isStandalone ? 'installed' : isIOS ? 'ios' : isAndroid ? 'android' : 'desktop';
+  el.querySelectorAll('[data-platform]').forEach((n) => {
+    const p = n.dataset.platform;
+    // Plattform-Hinweise im Installationsschritt exakt, sonst nur iOS-spezifisches ausblenden
+    if (n.closest('#stepInstall')) n.hidden = p !== platform;
+    else n.hidden = p === 'ios' && !isIOS;
+  });
+  el.scrollTop = 0;
+}
+
+function bindWelcome() {
+  let seen = false;
+  try { seen = !!localStorage.getItem(WELCOME_KEY); } catch { /* ignore */ }
+  if (!seen) showWelcome(true);
+  $('#btnWelcomeDone').addEventListener('click', () => {
+    try { localStorage.setItem(WELCOME_KEY, String(Date.now())); } catch { /* ignore */ }
+    showWelcome(false);
+  });
+  $('#btnHelp').addEventListener('click', () => showWelcome(true));
+}
+
+// ---------------------------------------------------------------------------
+// Fragen: Texte, mitgelieferte Audios, eigene Vertonung (Pocket TTS)
 // ---------------------------------------------------------------------------
 const PROMPTS_KEY = 'prompts';
+let bundled = new Map(); // Text → Datei
+
+async function loadBundled() {
+  try {
+    const res = await fetch('./audio/prompts.json');
+    const j = await res.json();
+    bundled = new Map(j.items.map((it) => [it.text, it.file]));
+  } catch { bundled = new Map(); }
+}
 
 function promptLines() {
   return settings.promptTexts.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -162,13 +231,16 @@ async function getPromptSet() {
 }
 
 let previewAudio = null;
-function playPreview(blob) {
+function playPreview(src) {
   if (previewAudio) {
     previewAudio.pause();
-    URL.revokeObjectURL(previewAudio.src);
+    if (previewAudio._url) URL.revokeObjectURL(previewAudio._url);
     previewAudio = null;
   }
-  previewAudio = new Audio(URL.createObjectURL(blob));
+  const isBlob = src instanceof Blob;
+  const url = isBlob ? URL.createObjectURL(src) : src;
+  previewAudio = new Audio(url);
+  if (isBlob) previewAudio._url = url;
   previewAudio.volume = settings.volume;
   previewAudio.play().catch((e) => showWarn(`Abspielen fehlgeschlagen: ${e.message}`));
 }
@@ -177,38 +249,51 @@ async function renderPromptList() {
   const set = await getPromptSet();
   const list = $('#promptList');
   list.innerHTML = '';
-  const lines = promptLines();
-  const byText = new Map((set?.items || []).map((it) => [it.text, it]));
+  const own = new Map((set?.items || []).map((it) => [it.text, it]));
   let missing = 0;
-  for (const text of lines) {
-    const it = byText.get(text);
+  for (const text of promptLines()) {
     const li = document.createElement('li');
     li.innerHTML = '<div class="prompt-item"><span></span><em class="tag"></em></div>';
     $('span', li).textContent = text;
-    if (it) {
-      $('.tag', li).textContent = it.voice || '';
+    const it = own.get(text);
+    const file = bundled.get(text);
+    let play = null;
+    if (it) { $('.tag', li).textContent = it.voice || 'eigene'; play = () => playPreview(it.blob); }
+    else if (file) { $('.tag', li).textContent = 'Flüsterstimme'; play = () => playPreview(file); }
+    else { missing++; $('.tag', li).textContent = 'Sprachausgabe'; $('.tag', li).classList.add('stale'); }
+    if (play) {
       const b = document.createElement('button');
       b.textContent = '▶︎';
-      b.addEventListener('click', () => playPreview(it.blob));
+      b.addEventListener('click', play);
       $('.prompt-item', li).append(b);
-    } else {
-      missing++;
-      $('.tag', li).textContent = 'nicht vertont';
-      $('.tag', li).classList.add('stale');
     }
     list.append(li);
   }
-  const st = $('#ttsStatus');
-  if (!set) st.textContent = 'Noch nicht vertont. Ohne Vertonung liest die Sprachausgabe des Handys vor.';
-  else if (missing) st.innerHTML = `<span class="stale">${missing} Frage(n) noch nicht vertont – tippe auf „Nachfragen vertonen“.</span>`;
-  else st.textContent = `Alle ${lines.length} Nachfragen sind vertont und gespeichert.`;
+  $('#ttsStatus').textContent = missing
+    ? `${missing} Frage(n) ohne Vertonung – die liest die Sprachausgabe des Handys vor. Unten kannst du sie vertonen.`
+    : '';
 }
 
-function stageLabel(stage) {
-  const s = String(stage || '').toLowerCase();
-  if (s.includes('model') || s.includes('weight') || s.includes('download') || s.includes('fetch')) return 'Lade Sprachmodell';
-  if (s.includes('asset') || s.includes('token') || s.includes('voice')) return 'Lade Stimmen';
-  return 'Lade';
+function explainTtsError(msg) {
+  const m = msg.toLowerCase();
+  if (m.includes('fetch') || m.includes('network') || m.includes('404') || m.includes('403'))
+    return 'Das Modell konnte nicht geladen werden. Ist das Handy online?';
+  if (m.includes('memory') || m.includes('allocation') || m.includes('out of'))
+    return 'Zu wenig Arbeitsspeicher. Schließ andere Apps und Tabs und versuch es noch einmal.';
+  return '';
+}
+
+async function renderModelInfo() {
+  const el = $('#modelInfo');
+  const i = await modelCacheInfo();
+  const mb = (b) => `${Math.round(b / 1e6)} MB`;
+  if (i.bytes > 50e6) {
+    el.textContent = `Sprachmodell auf dem Handy gespeichert (${mb(i.bytes)}).`;
+    $('#btnModelDel').hidden = false;
+  } else {
+    el.textContent = 'Sprachmodell noch nicht geladen.';
+    $('#btnModelDel').hidden = true;
+  }
 }
 
 function setProgress(frac, text) {
@@ -217,136 +302,62 @@ function setProgress(frac, text) {
   if (text != null) $('#ttsStatus').textContent = text;
 }
 
-function explainTtsError(msg) {
-  const m = msg.toLowerCase();
-  if (m.includes('fetch') || m.includes('network') || m.includes('404') || m.includes('403'))
-    return 'Das Modell konnte nicht geladen werden. Ist das Handy online?';
-  if (m.includes('encoder')) return 'Für diese Sprache fehlt der Stimmen-Encoder – Klonen geht damit nicht. Wähle eine eingebaute Stimme.';
-  if (m.includes('memory') || m.includes('allocation') || m.includes('out of'))
-    return 'Zu wenig Arbeitsspeicher. Schließ andere Apps und Tabs und versuch es noch einmal.';
-  if (m.includes('stimmprobe') || m.includes('keine aufnahme')) return '';
-  return 'Schick mir diese Meldung, dann schaue ich es mir an.';
-}
-
-async function renderModelInfo() {
-  const el = $('#modelInfo');
-  if (!el) return;
-  const i = await modelCacheInfo();
-  const mb = (b) => `${Math.round(b / 1e6)} MB`;
-  if (i.bytes > 50e6) {
-    el.textContent = `Sprachmodell lokal gespeichert (${mb(i.bytes)})${i.persisted ? ', dauerhaft' : ''}.`;
-    $('#btnModelDel').hidden = false;
-  } else {
-    el.textContent = 'Sprachmodell noch nicht auf dem Handy – wird beim ersten Vertonen geladen (ca. 180 MB).';
-    $('#btnModelDel').hidden = true;
-  }
-  if (i.quota) el.textContent += ` Speicher: ${mb(i.usage)} von ${mb(i.quota)} belegt.`;
-}
-
-async function getEngine() {
-  setProgress(0, 'Starte Pocket TTS …');
-  const engine = await loadEngine((stage, p) => {
-    const total = p && p.total;
-    const loaded = p && p.loaded;
-    const from = p && p.cached ? ' (vom Handy)' : '';
-    if (total) setProgress(loaded / total, `${stageLabel(stage)}${from} … ${Math.round(loaded / 1e6)} / ${Math.round(total / 1e6)} MB`);
-    else setProgress(null, `${stageLabel(stage)} …`);
-  });
-  fillVoices(engine);
-  return engine;
-}
-
-const CLONE = '__clone__';
-
-function fillVoices(engine) {
+function fillVoices(voices, def) {
   const sel = $('#voiceSelect');
-  const voices = engine.voices || [];
   sel.innerHTML = '';
-  if (hasCloneSample) {
-    const o = document.createElement('option');
-    o.value = CLONE;
-    o.textContent = 'Meine Stimme';
-    sel.append(o);
-  }
   for (const v of voices) {
     const o = document.createElement('option');
     o.value = v;
-    o.textContent = v === engine.defaultVoice ? `${v} (Standard)` : v;
+    o.textContent = v === def ? `${v} (Standard)` : v;
     sel.append(o);
   }
-  const valid = voices.includes(settings.voice) || (settings.voice === CLONE && hasCloneSample);
-  // „Meine Stimme“ nicht überschreiben, solange die Stimmprobe noch geladen wird
-  if (!valid && settings.voice !== CLONE) settings.voice = engine.defaultVoice || voices[0] || '';
-  sel.value = valid ? settings.voice : engine.defaultVoice || voices[0] || '';
-  try { localStorage.setItem('hypna.voices', JSON.stringify({ voices, def: engine.defaultVoice })); } catch { /* ignore */ }
-  saveSettings();
-}
-
-function restoreVoiceList() {
-  let v = null;
-  try { v = JSON.parse(localStorage.getItem('hypna.voices') || 'null'); } catch { /* ignore */ }
-  fillVoices(v ? { voices: v.voices, defaultVoice: v.def } : { voices: ['juergen', 'alba'], defaultVoice: 'juergen' });
+  if (!voices.includes(settings.voice)) settings.voice = def || voices[0] || '';
+  sel.value = settings.voice;
 }
 
 let generating = false;
 async function generatePrompts({ onlyFirst = false } = {}) {
   if (generating) return;
   const lines = promptLines();
-  if (!lines.length) return showWarn('Bitte mindestens eine Frage eintragen.');
+  if (!lines.length) return;
   generating = true;
   $('#btnGenerate').disabled = true;
   $('#btnTry').disabled = true;
-  hideWarn();
   try {
-    const engine = await getEngine();
-    let voice = settings.voice || engine.defaultVoice;
-    let voiceKey = voice;
-    let voiceLabel = voice;
-    if (voice === CLONE) {
-      const sample = await db.getFile(CLONE_KEY);
-      if (!sample) throw new Error('Keine Aufnahme deiner Stimme gespeichert');
-      setProgress(0, 'Klone deine Stimme …');
-      voice = await cloneVoice(engine, new Float32Array(sample.pcm), sample.rate, (stage, p) => {
-        if (p && p.total) setProgress(p.loaded / p.total, `Lade Stimmen-Encoder … ${Math.round(p.loaded / 1e6)} / ${Math.round(p.total / 1e6)} MB`);
-      });
-      voiceKey = `${CLONE}:${sample.createdAt}`;
-      voiceLabel = 'meine Stimme';
-    }
+    setProgress(0, 'Starte Pocket TTS …');
+    const engine = await loadEngine((stage, p) => {
+      const from = p && p.cached ? ' (vom Handy)' : '';
+      if (p && p.total) setProgress(p.loaded / p.total, `Lade Sprachmodell${from} … ${Math.round(p.loaded / 1e6)} / ${Math.round(p.total / 1e6)} MB`);
+    });
+    fillVoices(engine.voices || [], engine.defaultVoice);
+    saveSettings();
+    const voice = settings.voice || engine.defaultVoice;
     if (onlyFirst) {
       setProgress(null, 'Erzeuge Probe …');
-      const t0 = performance.now();
       const blob = await synthesize(engine, lines[0], voice, { temperature: settings.temperature });
-      setProgress(null, `Probe fertig (${((performance.now() - t0) / 1000).toFixed(1)} s Rechenzeit).`);
+      setProgress(null, 'Probe fertig.');
       playPreview(blob);
       return;
     }
     const old = await getPromptSet();
-    const reuse = new Map(
-      (old?.items || []).filter((it) => (it.voiceKey || it.voice) === voiceKey && it.temperature === settings.temperature).map((it) => [it.text, it])
-    );
+    const reuse = new Map((old?.items || []).filter((it) => it.voice === voice && it.temperature === settings.temperature).map((it) => [it.text, it]));
     const items = [];
-    const t0 = performance.now();
     for (let i = 0; i < lines.length; i++) {
-      const text = lines[i];
-      setProgress(i / lines.length, `Vertone ${i + 1} / ${lines.length}: „${text}“`);
-      const keep = reuse.get(text);
-      if (keep) {
-        items.push(keep);
-        continue;
-      }
-      const blob = await synthesize(engine, text, voice, { temperature: settings.temperature });
-      items.push({ text, voice: voiceLabel, voiceKey, temperature: settings.temperature, blob });
+      setProgress(i / lines.length, `Vertone ${i + 1} / ${lines.length}: „${lines[i]}“`);
+      const keep = reuse.get(lines[i]);
+      if (keep) { items.push(keep); continue; }
+      const blob = await synthesize(engine, lines[i], voice, { temperature: settings.temperature });
+      items.push({ text: lines[i], voice, temperature: settings.temperature, blob });
     }
     await db.putFile(PROMPTS_KEY, { createdAt: Date.now(), items });
-    setProgress(null);
-    log(`${items.length} Nachfragen vertont (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+    setProgress(null, '');
+    log(`${items.length} Fragen vertont`);
     await renderPromptList();
   } catch (e) {
-    setProgress(null);
     const msg = e && e.message ? e.message : String(e);
     log(`TTS-Fehler: ${msg}`);
+    setProgress(null);
     await renderPromptList();
-    // Fehler direkt unter dem Knopf zeigen, nicht nur oben in der Statuskarte
     const st = $('#ttsStatus');
     st.innerHTML = '';
     const b = document.createElement('span');
@@ -354,190 +365,12 @@ async function generatePrompts({ onlyFirst = false } = {}) {
     b.textContent = `Fehler: ${msg}`;
     st.append(b, document.createTextNode(' ' + explainTtsError(msg)));
   } finally {
-    // Modell freigeben: nachts wird es nicht gebraucht, und es belegt viel Speicher
     await disposeEngine();
-    const info = await modelCacheInfo();
-    if (info.bytes < 50e6 && !$('#ttsStatus .error')) {
-      showWarn('Das Sprachmodell konnte nicht auf dem Handy gespeichert werden (zu wenig Speicher oder privater Modus). Es wird beim nächsten Mal erneut geladen.');
-    }
-    renderModelInfo();
     generating = false;
     $('#btnGenerate').disabled = false;
     $('#btnTry').disabled = false;
+    renderModelInfo();
   }
-}
-
-
-// ---------------------------------------------------------------------------
-// Eigene Stimme: Hörprobe aufnehmen oder Datei wählen
-// ---------------------------------------------------------------------------
-const CLONE_KEY = 'cloneSample';
-let hasCloneSample = false;
-const cloneRec = { ctx: null, stream: null, node: null, blocks: [], startedAt: 0, timer: null };
-
-function trimSilence(pcm, rate) {
-  const frame = Math.round(rate * 0.02);
-  let peakDb = -100;
-  const dbs = [];
-  for (let i = 0; i + frame <= pcm.length; i += frame) {
-    let s = 0;
-    for (let j = i; j < i + frame; j++) s += pcm[j] * pcm[j];
-    const db = 10 * Math.log10(s / frame + 1e-12);
-    dbs.push(db);
-    peakDb = Math.max(peakDb, db);
-  }
-  const thr = peakDb - 35;
-  let a = dbs.findIndex((d) => d > thr);
-  let b = dbs.length - 1 - [...dbs].reverse().findIndex((d) => d > thr);
-  if (a < 0) return pcm;
-  const margin = 10; // 0,2 s
-  a = Math.max(0, a - margin) * frame;
-  b = Math.min(dbs.length, b + margin + 1) * frame;
-  return pcm.slice(a, Math.min(pcm.length, b, a + rate * 20));
-}
-
-async function saveCloneSample(pcm, rate, source) {
-  const trimmed = trimSilence(pcm, rate);
-  const sec = trimmed.length / rate;
-  if (sec < 3) throw new Error(`Die Aufnahme ist zu kurz (${sec.toFixed(1)} s). Bitte mindestens 5–10 Sekunden sprechen.`);
-  await db.putFile(CLONE_KEY, { createdAt: Date.now(), rate, pcm: trimmed.buffer, seconds: sec, source });
-  settings.voice = CLONE;
-  saveSettings();
-  log(`Stimmprobe gespeichert (${sec.toFixed(1)} s, ${source})`);
-  await refreshClone();
-}
-
-async function refreshClone() {
-  let sample = null;
-  try { sample = await db.getFile(CLONE_KEY); } catch { /* ignore */ }
-  hasCloneSample = !!sample;
-  $('#btnClonePlay').disabled = !sample;
-  $('#btnCloneDel').disabled = !sample;
-  $('#btnCloneDl').disabled = !sample;
-  $('#cloneSummary').textContent = sample ? `${sample.seconds.toFixed(0)} s gespeichert` : 'noch keine Aufnahme';
-  $('#cloneStatus').textContent = sample
-    ? `Gespeichert: ${sample.seconds.toFixed(1)} s. „Meine Stimme“ ist ausgewählt – tippe auf „Probe hören“.`
-    : '';
-  restoreVoiceList();
-  renderPromptList();
-}
-
-async function startCloneRecording() {
-  hideWarn();
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  cloneRec.ctx = new Ctx();
-  await cloneRec.ctx.resume();
-  cloneRec.stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-  });
-  await cloneRec.ctx.audioWorklet.addModule('./capture-worklet.js');
-  const src = cloneRec.ctx.createMediaStreamSource(cloneRec.stream);
-  cloneRec.node = new AudioWorkletNode(cloneRec.ctx, 'capture');
-  const sink = cloneRec.ctx.createGain();
-  sink.gain.value = 0;
-  src.connect(cloneRec.node);
-  cloneRec.node.connect(sink);
-  sink.connect(cloneRec.ctx.destination);
-  cloneRec.blocks = [];
-  cloneRec.node.port.onmessage = (e) => cloneRec.blocks.push(e.data);
-  cloneRec.startedAt = Date.now();
-  const btn = $('#btnCloneRec');
-  btn.textContent = '■ Stopp';
-  btn.classList.add('recording');
-  cloneRec.timer = setInterval(() => {
-    const s = (Date.now() - cloneRec.startedAt) / 1000;
-    $('#cloneStatus').textContent = `Aufnahme läuft … ${s.toFixed(0)} s (bis 20 s)`;
-    if (s >= 22) stopCloneRecording();
-  }, 250);
-}
-
-async function stopCloneRecording() {
-  clearInterval(cloneRec.timer);
-  const btn = $('#btnCloneRec');
-  btn.textContent = '● Aufnehmen';
-  btn.classList.remove('recording');
-  if (!cloneRec.ctx) return;
-  const rate = cloneRec.ctx.sampleRate;
-  cloneRec.node.port.onmessage = null;
-  cloneRec.stream.getTracks().forEach((t) => t.stop());
-  await cloneRec.ctx.close().catch(() => {});
-  cloneRec.ctx = null;
-  const n = cloneRec.blocks.reduce((a, b) => a + b.length, 0);
-  const pcm = new Float32Array(n);
-  let o = 0;
-  for (const b of cloneRec.blocks) { pcm.set(b, o); o += b.length; }
-  cloneRec.blocks = [];
-  try {
-    await saveCloneSample(pcm, rate, 'Aufnahme');
-  } catch (e) {
-    showWarn(e.message);
-    $('#cloneStatus').textContent = '';
-  }
-}
-
-function bindClone() {
-  $('#btnCloneRec').addEventListener('click', async () => {
-    if (running()) return showWarn('Während einer Session kann nicht aufgenommen werden.');
-    try {
-      if (cloneRec.ctx) await stopCloneRecording();
-      else await startCloneRecording();
-    } catch (e) {
-      showWarn(`Aufnahme nicht möglich: ${e.message}`);
-      clearInterval(cloneRec.timer);
-      cloneRec.ctx = null;
-    }
-  });
-  $('#btnClonePlay').addEventListener('click', async () => {
-    const s = await db.getFile(CLONE_KEY);
-    if (!s) return;
-    const pcm = floatToInt16(new Float32Array(s.pcm));
-    playPreview(new Blob([wavHeader(pcm.byteLength, s.rate), pcm], { type: 'audio/wav' }));
-  });
-  $('#btnCloneDl').addEventListener('click', async () => {
-    const s = await db.getFile(CLONE_KEY);
-    if (!s) return;
-    const pcm = floatToInt16(new Float32Array(s.pcm));
-    const blob = new Blob([wavHeader(pcm.byteLength, s.rate), pcm], { type: 'audio/wav' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `stimmprobe_${fileStamp(s.createdAt)}.wav`;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  });
-  $('#btnCloneDel').addEventListener('click', async () => {
-    if (!confirmDelete()) return;
-    await db.deleteFile(CLONE_KEY);
-    if (settings.voice === CLONE) { settings.voice = ''; saveSettings(); }
-    log('Stimmprobe gelöscht');
-    refreshClone();
-  });
-  $('#cloneFile').addEventListener('change', async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new Ctx();
-      const buf = await new Promise(async (res, rej) => {
-        const data = await file.arrayBuffer();
-        const p = ctx.decodeAudioData(data, res, rej);
-        if (p && p.then) p.then(res, rej);
-      });
-      ctx.close().catch(() => {});
-      // Mono mischen
-      const pcm = new Float32Array(buf.length);
-      for (let c = 0; c < buf.numberOfChannels; c++) {
-        const d = buf.getChannelData(c);
-        for (let i = 0; i < d.length; i++) pcm[i] += d[i] / buf.numberOfChannels;
-      }
-      await saveCloneSample(pcm, buf.sampleRate, file.name);
-    } catch (err) {
-      showWarn(`Datei konnte nicht gelesen werden: ${err.message || err}`);
-    }
-  });
-  refreshClone();
 }
 
 function bindPrompts() {
@@ -549,8 +382,14 @@ function bindPrompts() {
     clearTimeout(ta._t);
     ta._t = setTimeout(renderPromptList, 400);
   });
-  const sel = $('#voiceSelect');
-  sel.addEventListener('change', () => { settings.voice = sel.value; saveSettings(); });
+  $('#btnPromptsReset').addEventListener('click', () => {
+    settings.promptTexts = DEFAULT_PROMPTS;
+    ta.value = DEFAULT_PROMPTS;
+    saveSettings();
+    renderPromptList();
+  });
+  fillVoices(['juergen', 'alba'], 'juergen');
+  $('#voiceSelect').addEventListener('change', (e) => { settings.voice = e.target.value; saveSettings(); });
   const tr = $('#tempRange');
   tr.value = settings.temperature ?? 0.7;
   $('#tempOut').textContent = settings.temperature ?? 'Standard';
@@ -560,22 +399,45 @@ function bindPrompts() {
     saveSettings();
   });
   $('#btnGenerate').addEventListener('click', () => generatePrompts());
+  $('#btnTry').addEventListener('click', () => generatePrompts({ onlyFirst: true }));
   $('#btnModelDel').addEventListener('click', async () => {
     if (!confirmDelete()) return;
     await clearModelCache();
-    log('Sprachmodell vom Handy gelöscht');
     renderModelInfo();
   });
   renderModelInfo();
-  $('#btnTry').addEventListener('click', () => generatePrompts({ onlyFirst: true }));
-  restoreVoiceList();
   renderPromptList();
 }
 
 // ---------------------------------------------------------------------------
 // Wiedergabe
 // ---------------------------------------------------------------------------
-function later(ms) { return new Promise((r) => setTimeout(r, ms)); }
+function decode(arrayBuffer) {
+  return new Promise((res, rej) => {
+    const p = S.ctx.decodeAudioData(arrayBuffer, res, rej);
+    if (p && p.then) p.then(res, rej);
+  });
+}
+
+async function loadPromptBuffers() {
+  S.promptBuffers = [];
+  const set = await getPromptSet();
+  const own = new Map((set?.items || []).map((it) => [it.text, it]));
+  for (const text of promptLines()) {
+    let buffer = null;
+    let source = 'Sprachausgabe';
+    try {
+      if (own.has(text)) {
+        buffer = await decode(await own.get(text).blob.arrayBuffer());
+        source = 'eigene';
+      } else if (bundled.has(text)) {
+        buffer = await decode(await (await fetch(bundled.get(text))).arrayBuffer());
+        source = 'mitgeliefert';
+      }
+    } catch { buffer = null; }
+    S.promptBuffers.push({ text, buffer, source });
+  }
+}
 
 function playBuffer(buffer, fadeInSec = 0.5) {
   return new Promise((resolve) => {
@@ -594,8 +456,7 @@ function playBuffer(buffer, fadeInSec = 0.5) {
 
 function chimeBuffer() {
   const rate = S.ctx.sampleRate;
-  const dur = 3;
-  const buf = S.ctx.createBuffer(1, Math.round(rate * dur), rate);
+  const buf = S.ctx.createBuffer(1, Math.round(rate * 3), rate);
   const d = buf.getChannelData(0);
   for (let i = 0; i < d.length; i++) {
     const t = i / rate;
@@ -622,21 +483,17 @@ function speakFallback(text) {
   });
 }
 
-// Fügt Audio (z. B. Nachfrage) als eigenen Abschnitt in die Aufnahme ein
 function bufferTo16k(buffer) {
-  const ch = buffer.getChannelData(0);
-  const rs = new Resampler(buffer.sampleRate, RATE);
-  return rs.process(ch);
+  return new Resampler(buffer.sampleRate, RATE).process(buffer.getChannelData(0));
 }
 
 // ---------------------------------------------------------------------------
-// Aufnahme
+// Aufnahme (Mikrofon → Sprach-Erkennung → Stille raus → IndexedDB)
 // ---------------------------------------------------------------------------
 function storeChunk(pcmFloat, contiguous, kind = 'speech') {
   const pcm = floatToInt16(pcmFloat);
   if (kind === 'speech') S.spokenSec += pcm.length / RATE;
   const chunk = { session: S.session, seq: S.seq++, kind, contiguous, ts: Date.now(), pcm: pcm.buffer };
-  // Nacheinander speichern, damit die Reihenfolge stimmt
   S.pending = S.pending.then(() => db.addChunk(chunk)).catch((e) => log(`Speichern fehlgeschlagen: ${e.message}`));
 }
 
@@ -651,10 +508,106 @@ function onFrame(frame) {
 
 function onAudioBlock(e) {
   if (!running()) return;
-  const block = e.data;
-  S.framer.push(S.resampler.process(block), onFrame);
+  S.framer.push(S.resampler.process(e.data), onFrame);
 }
 
+// ---------------------------------------------------------------------------
+// Einschlaf-Erkennung über den Bewegungssensor
+// ---------------------------------------------------------------------------
+const SENSOR_TEXT = {
+  off: ['', ''],
+  none: ['Hört zu', 'Kein Bewegungssensor – es wird nach Stille gefragt.'],
+  calibrating: ['Kalibriere', 'Handy locker halten und kurz ruhig bleiben.'],
+  armed: ['Wache', 'Lass dich einfach einschlafen.'],
+  waiting: ['Eingeschlafen erkannt', 'Gleich kommt eine leise Frage.'],
+  waitHand: ['Warte auf dich', 'Nimm das Handy wieder zwischen die Finger und halte es kurz ruhig.'],
+  done: ['Alle Fragen gestellt', 'Schlaf gut. Gesprochenes wird weiter aufgenommen.'],
+};
+
+function setSensor(state, endsInSec = null) {
+  S.sensor = state;
+  S.sensorEndsAt = endsInSec != null ? now() + endsInSec : null;
+}
+
+function promptsLeft() {
+  return settings.maxPrompts === 0 || S.promptsAsked < settings.maxPrompts;
+}
+
+function startCalibration() {
+  detector.startCalibration(now());
+  setSensor('calibrating', settings.calibrationSec);
+}
+
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || a.x == null) return;
+  const t = now();
+  S.motionSamples++;
+  S.lastMotionAt = t;
+  const ev = detector.update(t, a.x, a.y, a.z);
+  if (ev && ev.type === 'armed' && S.sensor === 'calibrating') {
+    setSensor('armed');
+    log('Wache über das Einschlafen');
+  }
+  if (ev && ev.type === 'trigger') onTilt(ev.angle);
+  sensorChecks(t);
+}
+
+function onTilt(angle) {
+  if (S.sensor !== 'armed' || !running()) return;
+  if (!promptsLeft()) { setSensor('done'); return; }
+  detector.pause();
+  S.regripSince = null;
+  log(`Handy gekippt (${Math.round(angle)}°) – frage in ${settings.delaySec} s`);
+  setSensor('waiting', settings.delaySec);
+  const token = ++S.waitToken;
+  later(settings.delaySec * 1000).then(async () => {
+    if (token !== S.waitToken || S.sensor !== 'waiting' || !running()) return;
+    await askPrompt('eingeschlafen');
+  });
+}
+
+function sensorChecks(t) {
+  // In der Wartezeit wieder richtig gegriffen? Dann warst du wohl noch wach.
+  if (S.sensor === 'waiting' && settings.cancelOnRegrip) {
+    if (detector.angle < settings.tiltDeg / 2) {
+      if (S.regripSince == null) S.regripSince = t;
+      if (t - S.regripSince >= 3) {
+        S.waitToken++;
+        S.regripSince = null;
+        detector.rearm(t);
+        setSensor('armed');
+        log('Handy wieder in der Hand – keine Frage');
+      }
+    } else S.regripSince = null;
+  }
+  // Nach einer Frage: warten, bis das Handy aufgenommen und ruhig gehalten wird
+  if (S.sensor === 'waitHand') {
+    if (detector.lastLin > 1.5) { S.sawMotion = true; S.stillSince = null; }
+    if (S.sawMotion && detector.activity < 0.35) {
+      if (S.stillSince == null) S.stillSince = t;
+      if (t - S.stillSince >= 2) {
+        S.sawMotion = false;
+        S.stillSince = null;
+        startCalibration();
+      }
+    } else if (detector.activity >= 0.35) S.stillSince = null;
+  }
+}
+
+function afterPrompt() {
+  if (!promptsLeft()) { setSensor('done'); detector.pause(); return; }
+  if (['armed', 'waiting', 'waitHand', 'calibrating'].includes(S.sensor)) {
+    detector.pause();
+    S.sawMotion = false;
+    S.stillSince = null;
+    setSensor('waitHand');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
 async function requestWakeLock() {
   if (!('wakeLock' in navigator)) return;
   try {
@@ -672,40 +625,31 @@ document.addEventListener('visibilitychange', () => {
     if (S.ctx && S.ctx.state !== 'running') S.ctx.resume();
     log('App wieder im Vordergrund');
   } else {
-    log('Achtung: App im Hintergrund – Aufnahme kann pausieren');
+    log('Achtung: App im Hintergrund – Aufnahme pausiert');
   }
 });
-
-async function loadPromptBuffers() {
-  S.promptBuffers = [];
-  const set = await getPromptSet();
-  const byText = new Map((set?.items || []).map((it) => [it.text, it]));
-  for (const text of promptLines()) {
-    const it = byText.get(text);
-    let buffer = null;
-    if (it) {
-      try {
-        const data = await it.blob.arrayBuffer();
-        buffer = await new Promise((res, rej) => {
-          const p = S.ctx.decodeAudioData(data, res, rej);
-          if (p && p.then) p.then(res, rej);
-        });
-      } catch { buffer = null; }
-    }
-    S.promptBuffers.push({ text, buffer });
-  }
-}
 
 async function startSession() {
   $('#btnStart').disabled = true;
   hideWarn();
   S.phase = 'starting';
   renderStatus();
+  let motionOk = false;
   try {
-    // Alles, was einen Tap braucht, zuerst
+    // Alles, was einen Tap braucht, zuerst – iOS ist da streng
     const Ctx = window.AudioContext || window.webkitAudioContext;
     S.ctx = new Ctx();
     S.ctx.resume();
+    if (settings.tiltEnabled && typeof DeviceMotionEvent !== 'undefined') {
+      if (typeof DeviceMotionEvent.requestPermission === 'function') {
+        let res = 'denied';
+        try { res = await DeviceMotionEvent.requestPermission(); } catch { /* ignore */ }
+        // iOS liefert ohne Erlaubnis keine Daten; andere Browser oft trotzdem
+        motionOk = res === 'granted' || !isIOS;
+        if (res !== 'granted') log(isIOS ? 'Bewegungssensor nicht erlaubt – es wird nach Stille gefragt' : 'Bewegungssensor nicht ausdrücklich erlaubt – versuche es trotzdem');
+      } else motionOk = true;
+    }
+    try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch { /* ignore */ }
     S.gain = S.ctx.createGain();
     S.gain.gain.value = settings.volume;
     S.gain.connect(S.ctx.destination);
@@ -714,27 +658,27 @@ async function startSession() {
       u.volume = 0;
       speechSynthesis.speak(u);
     }
-    if (!navigator.mediaDevices) throw new Error('Mikrofon wird von diesem Browser nicht unterstützt (HTTPS nötig).');
+    if (!navigator.mediaDevices) throw new Error('Mikrofon wird von diesem Browser nicht unterstützt.');
     S.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
-    if (!S.ctx.audioWorklet) throw new Error('AudioWorklet fehlt – bitte Browser aktualisieren.');
+    if (!S.ctx.audioWorklet) throw new Error('Dieser Browser ist zu alt (AudioWorklet fehlt).');
     await S.ctx.audioWorklet.addModule('./capture-worklet.js');
     S.source = S.ctx.createMediaStreamSource(S.stream);
     S.worklet = new AudioWorkletNode(S.ctx, 'capture');
     S.sink = S.ctx.createGain();
-    S.sink.gain.value = 0; // nur damit der Worklet sicher „gezogen“ wird
+    S.sink.gain.value = 0;
     S.source.connect(S.worklet);
     S.worklet.connect(S.sink);
     S.sink.connect(S.ctx.destination);
     S.worklet.port.onmessage = onAudioBlock;
-
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await requestWakeLock();
     await loadPromptBuffers();
   } catch (e) {
-    showWarn(e.message || String(e));
-    log(`Start fehlgeschlagen: ${e.message || e}`);
+    const msg = e && e.name === 'NotAllowedError' ? 'Mikrofon wurde nicht erlaubt. Erlaube es in den Einstellungen und versuch es noch einmal.' : (e.message || String(e));
+    showWarn(msg);
+    log(`Start fehlgeschlagen: ${msg}`);
     await teardown();
     S.phase = 'idle';
     renderStatus();
@@ -749,14 +693,36 @@ async function startSession() {
   S.spokenSec = 0;
   S.promptsAsked = 0;
   S.promptIndex = 0;
+  S.motionSamples = 0;
   S.resampler = new Resampler(S.ctx.sampleRate, RATE);
   S.framer = new Framer(FRAME);
   S.vad = new Vad({ sensitivityDb: settings.sensitivityDb });
   S.segmenter = new Segmenter({ maxSilenceSec: settings.maxSilenceSec });
-  S.suppressUntil = now() + 1; // Klick-Geräusch beim Start ignorieren
+  S.suppressUntil = now() + 1;
   S.phase = 'listening';
-  const voiced = S.promptBuffers.filter((p) => p.buffer).length;
-  log(`Session gestartet (${S.promptBuffers.length} Nachfragen, ${voiced} vertont, ${Math.round(S.ctx.sampleRate / 1000)} kHz)`);
+
+  applyLiveSettings();
+  detector.mode = 'idle';
+  detector.base = null;
+  detector.g = null;
+  detector.lastT = null;
+  if (settings.tiltEnabled && motionOk) {
+    window.addEventListener('devicemotion', onMotion);
+    startCalibration();
+    // Kommen nach 4 s keine Sensordaten, ohne Sensor weitermachen
+    later(4000).then(() => {
+      if (running() && S.motionSamples === 0) {
+        window.removeEventListener('devicemotion', onMotion);
+        setSensor('none');
+        log('Keine Sensordaten – es wird nach 5 min Stille gefragt');
+      }
+    });
+  } else {
+    setSensor(settings.tiltEnabled ? 'none' : 'off');
+  }
+
+  const counts = S.promptBuffers.reduce((m, p) => ({ ...m, [p.source]: (m[p.source] || 0) + 1 }), {});
+  log(`Session gestartet (${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'keine Fragen'})`);
   toggleRunningUI(true);
   if (settings.autoLock) showNight(true);
 }
@@ -768,9 +734,7 @@ function nextPrompt() {
   if (settings.promptOrder === 'random') {
     i = Math.floor(Math.random() * n);
     if (n > 1 && i === S.promptIndex) i = (i + 1) % n;
-  } else {
-    i = S.promptsAsked % n;
-  }
+  } else i = S.promptsAsked % n;
   S.promptIndex = i;
   return S.promptBuffers[i];
 }
@@ -781,8 +745,7 @@ async function askPrompt(reason) {
   if (!p) return;
   S.phase = 'prompting';
   S.promptsAsked++;
-  log(`Nachfrage ${S.promptsAsked} (${reason}): „${p.text}“`);
-  // Laufenden Abschnitt abschließen, damit die Frage an der richtigen Stelle steht
+  log(`Frage ${S.promptsAsked} (${reason}): „${p.text}“`);
   for (const seg of S.segmenter.flush()) storeChunk(seg.pcm, seg.contiguous);
   try {
     if (settings.chime) {
@@ -793,19 +756,19 @@ async function askPrompt(reason) {
     if (p.buffer) {
       if (settings.insertPrompts) storeChunk(bufferTo16k(p.buffer), false, 'prompt');
       await playBuffer(p.buffer, 0.8);
-    } else {
-      await speakFallback(p.text);
-    }
+    } else await speakFallback(p.text);
   } catch (e) {
-    log(`Nachfrage fehlgeschlagen: ${e.message}`);
+    log(`Frage fehlgeschlagen: ${e.message}`);
   }
   if (S.phase !== 'prompting') return;
   S.suppressUntil = now() + 0.4;
   S.lastActivity = now();
   S.phase = 'listening';
+  afterPrompt();
 }
 
 async function teardown() {
+  window.removeEventListener('devicemotion', onMotion);
   try { S.worklet && (S.worklet.port.onmessage = null); } catch { /* ignore */ }
   try { S.source && S.source.disconnect(); } catch { /* ignore */ }
   try { S.worklet && S.worklet.disconnect(); } catch { /* ignore */ }
@@ -819,13 +782,14 @@ async function teardown() {
 async function stopSession() {
   if (!running()) return;
   S.phase = 'saving';
+  S.waitToken++;
+  setSensor('off');
   renderStatus();
   for (const seg of S.segmenter.flush()) storeChunk(seg.pcm, seg.contiguous);
   await teardown();
   await S.pending;
-  const session = S.session;
-  const saved = await finalizeSession(session, { prompts: S.promptsAsked });
-  log(saved ? `Gespeichert: ${Math.round(saved.durationSec)} s Aufnahme` : 'Session beendet – nichts gesprochen, nichts gespeichert');
+  const saved = await finalizeSession(S.session, { prompts: S.promptsAsked });
+  log(saved ? `Gespeichert: ${fmtDur(saved.durationSec)} Aufnahme` : 'Session beendet – nichts gesprochen, nichts gespeichert');
   S.phase = 'idle';
   S.session = null;
   toggleRunningUI(false);
@@ -835,7 +799,6 @@ async function stopSession() {
   renderRecordings();
 }
 
-// Abschnitte einer Session zu einer WAV-Datei zusammensetzen und aufräumen
 async function finalizeSession(session, meta = {}) {
   const chunks = (await db.listChunks(session)).sort((a, b) => a.seq - b.seq);
   if (!chunks.some((c) => c.kind === 'speech')) {
@@ -843,7 +806,6 @@ async function finalizeSession(session, meta = {}) {
     return null;
   }
   const { parts, seconds } = assembleWavParts(chunks);
-  const blob = new Blob(parts, { type: 'audio/wav' });
   const rec = {
     ts: chunks[0].ts,
     session,
@@ -851,20 +813,19 @@ async function finalizeSession(session, meta = {}) {
     prompts: meta.prompts ?? chunks.filter((c) => c.kind === 'prompt').length,
     recovered: !!meta.recovered,
     mime: 'audio/wav',
-    blob,
+    blob: new Blob(parts, { type: 'audio/wav' }),
   };
   await db.addRecording(rec);
   await db.deleteChunks(session);
   return rec;
 }
 
-// Nach einem Absturz: übrig gebliebene Abschnitte retten
 async function recoverSessions() {
   try {
     const sessions = await db.listAllChunkSessions();
     for (const s of sessions) {
       const rec = await finalizeSession(s, { recovered: true });
-      if (rec) log(`Unterbrochene Session wiederhergestellt (${Math.round(rec.durationSec)} s)`);
+      if (rec) log(`Unterbrochene Nacht wiederhergestellt (${fmtDur(rec.durationSec)})`);
     }
     if (sessions.length) renderRecordings();
   } catch (e) {
@@ -890,21 +851,24 @@ function toggleRunningUI(on) {
   $('#btnAsk').hidden = !on;
 }
 
-function promptsLeft() {
-  return settings.maxPrompts === 0 || S.promptsAsked < settings.maxPrompts;
-}
-
 function renderStatus() {
   const t = now();
   let title = 'Bereit';
-  let detail = 'Tippe auf Start, leg dich hin und sprich, wann immer etwas auftaucht.';
-  if (S.phase === 'starting') { title = 'Starte …'; detail = 'Bitte Mikrofon erlauben.'; }
+  let detail = 'Leg dich hin, tippe auf Start und halte das Handy locker zwischen zwei Fingern.';
+  if (S.phase === 'starting') { title = 'Starte …'; detail = 'Bitte Bewegung und Mikrofon erlauben.'; }
   if (S.phase === 'saving') { title = 'Speichere …'; detail = ''; }
-  if (S.phase === 'prompting') { title = 'Nachfrage'; detail = 'Antworte einfach laut.'; }
+  if (S.phase === 'prompting') { title = 'Frage'; detail = 'Antworte einfach laut.'; }
   if (S.phase === 'listening') {
     const speaking = S.vad && S.vad.active && t >= S.suppressUntil;
-    title = speaking ? 'Nimmt auf' : 'Hört zu';
-    detail = speaking ? 'Du sprichst – wird gespeichert.' : 'Stille wird nicht gespeichert.';
+    const [st, sd] = SENSOR_TEXT[S.sensor] || ['', ''];
+    title = st || (speaking ? 'Nimmt auf' : 'Hört zu');
+    detail = sd || 'Stille wird nicht gespeichert.';
+    if (S.sensorEndsAt) title += ` · ${Math.max(0, Math.ceil(S.sensorEndsAt - t))} s`;
+    else if (S.sensor === 'armed') {
+      const left = Math.ceil(detector.armedRemaining(t));
+      if (left > 0) title += ` · scharf in ${left} s`;
+    }
+    if (speaking) detail = '🎙 Du sprichst – wird aufgenommen.';
   }
   $('#phase').textContent = title;
   $('#phaseDetail').textContent = detail;
@@ -914,24 +878,28 @@ function renderStatus() {
   $('#statElapsed').textContent = on ? fmtDur(t - S.startedAt) : '–';
   $('#statSpoken').textContent = on ? fmtDur(S.spokenSec) : '–';
   $('#statPrompts').textContent = on ? `${S.promptsAsked}${settings.maxPrompts ? `/${settings.maxPrompts}` : ''}` : '–';
-  let next = '–';
-  if (on && settings.promptAfterMin > 0 && promptsLeft() && S.promptBuffers.length) {
-    next = fmtDur(settings.promptAfterMin * 60 - (t - S.lastActivity));
-  }
-  $('#statNext').textContent = next;
+  const hasTilt = on && detector.base && !['off', 'none'].includes(S.sensor);
+  $('#statAngle').textContent = hasTilt ? `${Math.round(detector.angle)}°` : '–';
 
-  // Pegel: -80 … -10 dB
-  const pos = (db) => Math.max(0, Math.min(100, ((db + 80) / 70) * 100));
+  const tf = $('#tiltFill');
+  tf.style.width = hasTilt ? `${Math.min(100, (detector.angle / 90) * 100)}%` : '0';
+  tf.classList.toggle('over', hasTilt && detector.angle > settings.tiltDeg);
+  $('#tiltMark').style.left = `${(settings.tiltDeg / 90) * 100}%`;
+
+  const pos = (d) => Math.max(0, Math.min(100, ((d + 80) / 70) * 100));
   const fill = $('#meterFill');
   fill.style.width = on ? `${pos(S.lastDb)}%` : '0';
   fill.classList.toggle('over', on && S.vad && S.vad.active);
-  $('#meterFloor').style.left = on && S.vad && S.vad.floor != null ? `${pos(S.vad.floor)}%` : '0';
-  $('#meterThresh').style.left = on && S.vad && S.vad.floor != null ? `${pos(S.vad.floor + settings.sensitivityDb)}%` : '0';
+  const fl = on && S.vad && S.vad.floor != null;
+  $('#meterFloor').style.left = fl ? `${pos(S.vad.floor)}%` : '0';
+  $('#meterThresh').style.left = fl ? `${pos(S.vad.floor + settings.sensitivityDb)}%` : '0';
 }
 
 function uiTick() {
-  if (S.phase === 'listening' && settings.promptAfterMin > 0 && promptsLeft()) {
-    if (now() - S.lastActivity >= settings.promptAfterMin * 60) askPrompt('Stille');
+  // Stille-Nachfrage: eingestellt, oder automatisch 5 min, wenn kein Sensor da ist
+  const after = settings.promptAfterMin || (S.sensor === 'none' ? 5 : 0);
+  if (S.phase === 'listening' && after > 0 && promptsLeft() && S.sensor !== 'waiting') {
+    if (now() - S.lastActivity >= after * 60) askPrompt('Stille');
   }
   renderStatus();
 }
@@ -1009,7 +977,7 @@ async function renderRecordings() {
     return;
   }
   if (!recs.length) {
-    box.innerHTML = '<p class="muted">Noch keine Aufnahmen.</p>';
+    box.innerHTML = '<p class="muted">Noch keine Aufnahmen. Nach der ersten Nacht findest du sie hier.</p>';
     return;
   }
   box.innerHTML = '';
@@ -1028,10 +996,8 @@ async function renderRecordings() {
     recUrls.push(url);
     const el = document.createElement('div');
     el.className = 'rec';
-    const info = [];
-    info.push(fmtDur(r.durationSec || 0));
-    if (r.prompts != null) info.push(`${r.prompts} Nachfr.`);
-    if (r.cycle != null) info.push(`Runde ${r.cycle}`);
+    const info = [fmtDur(r.durationSec || 0)];
+    if (r.prompts != null) info.push(`${r.prompts} Fragen`);
     if (r.recovered) info.push('wiederhergestellt');
     el.innerHTML = `
       <div class="rec-head"><span>${fmtTime(r.ts)}</span><span></span></div>
@@ -1041,7 +1007,7 @@ async function renderRecordings() {
     $('audio', el).src = url;
     const a = $('a', el);
     a.href = url;
-    a.download = `tagebuch_${fileStamp(r.ts)}.${extFor(r.mime || r.blob.type)}`;
+    a.download = `hypna_${fileStamp(r.ts)}.${extFor(r.mime || r.blob.type)}`;
     $('button', el).addEventListener('click', async () => {
       if (!confirmDelete()) return;
       await db.deleteRecording(r.id);
@@ -1056,7 +1022,7 @@ function confirmDelete() {
   const t = Date.now();
   if (t - pendingDelete < 2500) { pendingDelete = 0; return true; }
   pendingDelete = t;
-  showWarn('Zum Löschen noch einmal auf „Löschen“ tippen.');
+  showWarn('Zum Löschen noch einmal tippen.');
   setTimeout(hideWarn, 2500);
   return false;
 }
@@ -1064,11 +1030,12 @@ function confirmDelete() {
 // ---------------------------------------------------------------------------
 // Start
 // ---------------------------------------------------------------------------
-function init() {
+async function init() {
+  bindWelcome();
   bindSettings();
-  bindPrompts();
-  bindClone();
   bindNight();
+  await loadBundled();
+  bindPrompts();
   renderRecordings();
   loadLog();
   recoverSessions();
@@ -1076,7 +1043,7 @@ function init() {
   $('#btnStart').addEventListener('click', startSession);
   $('#btnStop').addEventListener('click', stopSession);
   $('#btnLock').addEventListener('click', () => { showNight(true); log('Gesperrt'); });
-  $('#btnAsk').addEventListener('click', () => askPrompt('manuell'));
+  $('#btnAsk').addEventListener('click', () => askPrompt('Test'));
   $('#btnExportLog').addEventListener('click', async () => {
     const events = await db.listEvents();
     const blob = new Blob([JSON.stringify(events, null, 2)], { type: 'application/json' });
@@ -1091,11 +1058,11 @@ function init() {
     logEl.innerHTML = '';
   });
 
-  S.uiTimer = setInterval(uiTick, 250);
+  setInterval(uiTick, 250);
   renderStatus();
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
-  if (!window.isSecureContext) showWarn('Mikrofon braucht HTTPS. Auf GitHub Pages passt das automatisch.');
+  if (!window.isSecureContext) showWarn('Mikrofon und Sensor brauchen HTTPS. Auf GitHub Pages passt das automatisch.');
 }
 
 init();

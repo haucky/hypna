@@ -1,0 +1,29 @@
+{
+ "voice": "Thorsten (flüsternd, Piper)",
+ "items": [
+  {
+   "text": "Was ist gerade da?",
+   "file": "audio/prompts/01.mp3"
+  },
+  {
+   "text": "Was siehst du gerade?",
+   "file": "audio/prompts/02.mp3"
+  },
+  {
+   "text": "Was geht dir gerade durch den Kopf?",
+   "file": "audio/prompts/03.mp3"
+  },
+  {
+   "text": "Wo bist du gerade?",
+   "file": "audio/prompts/04.mp3"
+  },
+  {
+   "text": "Wie fühlt es sich gerade an?",
+   "file": "audio/prompts/05.mp3"
+  },
+  {
+   "text": "Was war das Letzte, bevor ich gefragt habe?",
+   "file": "audio/prompts/06.mp3"
+  }
+ ]
+}
