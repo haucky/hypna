@@ -1,4 +1,4 @@
-# Hypna – Audiotagebuch für den Halbschlaf
+# Hypna – Einschlaf-Tagebuch
 
 Eine Progressive Web App für das Einschlafen und Aufwachen. Du legst dich hin, tippst auf Start und sprichst, wann immer etwas auftaucht.
 
@@ -11,26 +11,28 @@ Es gibt keinen Server und keine Cloud. Aufnahmen, Nachfragen und Log liegen in d
 
 ## Benutzung
 
-1. Öffne die Seite auf dem Handy und füge sie zum Home-Bildschirm hinzu.
-2. **Einmalig:** Trag die Nachfragen ein (eine pro Zeile) und tippe auf **Nachfragen vertonen**. Beim ersten Mal lädt das Handy das Sprachmodell, rund 180 MB von Hugging Face, am besten im WLAN. Danach bleibt es im Browser-Cache. Mit **Probe hören** testest du Stimme und Lebendigkeit.
-3. Setz die Kopfhörer auf, häng das Handy ans Ladekabel und tippe auf **Start**. Der Bildschirm wird schwarz und ignoriert Berührungen.
-4. Zum Beenden ziehst du den Punkt unten links in den Kreis oben rechts und tippst auf **Stopp & speichern**.
+Beim ersten Öffnen erklärt ein Willkommens-Bildschirm alles Schritt für Schritt (später über **Anleitung**). Kurz gefasst:
 
-Bricht eine Session ab, weil der Akku leer ist oder die App geschlossen wurde, setzt die App die bis dahin gespeicherten Abschnitte beim nächsten Öffnen zu einer Aufnahme zusammen.
+1. Als App zum Home-Bildschirm hinzufügen (iPhone: Safari › Teilen › „Zum Home-Bildschirm“) und von dort öffnen.
+2. Kopfhörer rein, Handy ans Ladekabel, hinlegen, **Start**. Bewegung und Mikrofon erlauben.
+3. Handy locker zwischen Zeige- und Mittelfinger halten, Hand neben dir auf der Matratze.
+4. Wenn du eindöst, kippt das Handy. Nach 45 s kommt ein leiser Ton und eine geflüsterte Frage. Antworte laut und nimm das Handy wieder zwischen die Finger. Nach vier Fragen ist Schluss.
+5. Morgens: Punkt unten links in den Kreis oben rechts ziehen, **Stopp & speichern**, Aufnahme anhören.
 
-## Eigene Stimme
+Die sechs Standardfragen sind mitgeliefert (Piper-Stimme „Thorsten“, flüsternd). Eigene Fragen lassen sich unter **Fragen › Eigene Fragen vertonen** mit Kyutai Pocket TTS auf dem Handy vertonen (einmalig ca. 180 MB). Ohne Vertonung liest die Sprachausgabe des Handys vor.
 
-Unter **Nachfragen › Eigene Stimme** liest du einen vorgegebenen Text vor (10–20 s) oder wählst eine Audiodatei. Pocket TTS klont daraus die Stimme, und die Nachfragen klingen dann wie du. Sprich so, wie die Fragen später klingen sollen, also ruhig und eher leise. Beim ersten Klonen lädt die App zusätzlich den Stimmen-Encoder (ca. 40 MB). Die Stimmprobe bleibt lokal gespeichert, geklont wird bei jedem Vertonen neu.
-
-Klone nur deine eigene Stimme oder eine, für die du die Erlaubnis hast.
+Funktioniert der Bewegungssensor nicht oder ist er abgeschaltet, fragt die App stattdessen nach 5 Minuten Stille.
 
 ## Einstellungen
 
 | | Standard |
 |---|---|
+| Fragen, wenn das Handy kippt | an, ab 50° |
+| Wartezeit nach dem Kippen | 45 s |
+| Nach dem Start nicht auslösen | 30 s |
+| Höchstens Fragen pro Nacht | 4 |
+| Zusätzlich fragen nach Stille | aus |
 | Stille entfernen ab | 5 s |
-| Nachfragen nach Stille von | 5 min |
-| Höchstens Nachfragen pro Session | 6 |
 | Reihenfolge | der Reihe nach |
 | Empfindlichkeit | 12 dB über dem Grundrauschen |
 | Glockenton vor der Nachfrage | an |
@@ -48,18 +50,21 @@ Der Pegelbalken zeigt den aktuellen Pegel, das Grundrauschen (grau) und die Schw
 
 | Datei | Inhalt |
 |---|---|
-| `app.js` | Ablauf, Aufnahme, Nachfragen, Oberfläche |
+| `app.js` | Ablauf, Aufnahme, Kipp-Erkennung, Fragen, Willkommen, Oberfläche |
+| `detector.js` | Einschlaf-Erkennung über den Bewegungssensor (getestet) |
+| `audio/` | mitgelieferte Standardfragen (MP3) |
 | `audio-core.js` | Resampling, Sprach-Erkennung (VAD), Stille-Entfernung, WAV (ohne DOM, getestet) |
 | `capture-worklet.js` | AudioWorklet für das Mikrofon |
 | `tts.js` | Pocket TTS im Browser |
 | `db.js` | IndexedDB |
 | `vendor/` | gebündeltes [pocket-tts-onnx](https://github.com/thewh1teagle/pocket-tts-onnx) (CC BY 4.0) und [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT) |
-| `test/audio-core.test.mjs` | Tests mit synthetischem Audio |
+| `test/*.test.mjs` | Tests mit synthetischem Audio und Sensordaten |
 
 Tests (Node 18+):
 
 ```
 node --experimental-default-type=module test/audio-core.test.mjs
+node --experimental-default-type=module test/detector.test.mjs
 ```
 
 `vendor/` neu bauen:
@@ -73,8 +78,6 @@ cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm} vendor/or
 ```
 
 Nach Änderungen die Versionsnummer `CACHE` in `sw.js` erhöhen.
-
-Die frühere Version mit Einschlaf-Erkennung über den Bewegungssensor steht in der Git-Historie (Commit `a29893a`).
 
 ## Hinweis
 
